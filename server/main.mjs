@@ -14,6 +14,7 @@ const DATA = process.env.DATA_DIR || '/var/lib/nuc-panel';
 const PUB = path.join(import.meta.dirname, '..', 'public');
 const ROUTER = process.env.ROUTER_URL || 'http://127.0.0.1:11500';
 const CALLS = process.env.CALLS_URL || 'http://127.0.0.1:8795';
+const CALLS_SECRET = process.env.CALLS_SECRET || ''; // the bot's HTTP_SECRET (/etc/nuc-panel/panel.env), for the Members page
 const SITE = process.env.SITE_URL || 'https://nucaloric.xyz/';
 const PLATFORM = process.env.PLATFORM_URL || 'http://127.0.0.1:8090/';
 const BOXES = {
@@ -446,6 +447,19 @@ route('GET', '/api/calls', async () => {
 		calls: s.calls && {total: s.calls.total, active: s.calls.active, today: s.calls.today, scalp: s.calls.scalp, scalpToday: s.calls.scalpToday, classes: s.calls.classes},
 		trends: s.trends}, summary: c.summary, calls};
 });
+
+// --- bot members (paid access): the bot does the Discord work, see nucaloric-calls src/access.js roster/setPrice/setAccess
+async function callsAdmin(p, b) {
+	if (!CALLS_SECRET) throw fail(503, 'CALLS_SECRET is not set for the panel');
+	const r = await fetch(CALLS + '/admin/' + p, {method: b ? 'POST' : 'GET', headers: {authorization: `Bearer ${CALLS_SECRET}`, 'content-type': 'application/json'},
+		body: b ? JSON.stringify(b) : undefined, signal: AbortSignal.timeout(90_000)});
+	const j = await r.json().catch(() => ({}));
+	if (!r.ok) throw fail(r.status >= 500 ? 502 : r.status, j.error || `bot HTTP ${r.status}`);
+	return j;
+}
+route('GET', '/api/members', ({q}) => callsAdmin(q.get('fresh') ? 'members?fresh=1' : 'members'));
+route('POST', '/api/members/price', ({b}) => callsAdmin('price', {sol: +arg(b.sol, /^\d{1,2}(\.\d{1,4})?$/, 'price')}));
+route('POST', '/api/members/access', ({b}) => callsAdmin(b.on ? 'grant' : 'revoke', {user: arg(String(b.user ?? '').trim(), /^@?[\w.]{2,40}$/, 'username or user id')}));
 
 // --- uptime
 route('GET', '/api/uptime', () => ({checks: uptimeSummary(48), events: events.slice(-60).reverse()}));

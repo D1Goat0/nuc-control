@@ -9,6 +9,8 @@ Group=nuc-panel
 Environment=DATA_DIR=/var/lib/nuc-panel
 Environment=PORT=8810
 Environment=NODE_ENV=production
+# CALLS_SECRET=<the calls bot's HTTP_SECRET>, root:nuc-panel 0640
+EnvironmentFile=-/etc/nuc-panel/panel.env
 ExecStart=/usr/local/bin/node /opt/nuc-control/server/main.mjs
 RuntimeDirectory=nuc-panel
 RuntimeDirectoryMode=0700

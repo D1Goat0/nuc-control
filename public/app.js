@@ -59,6 +59,7 @@ const IC = {
 	send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
 	plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
 	down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 11l6 6 6-6M5 20h14"/></svg>',
+	users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 4.1a4 4 0 0 1 0 7.8M22 21v-1a6 6 0 0 0-4-5.7"/></svg>',
 	trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
 };
 
@@ -157,7 +158,7 @@ function stripHtml(strip) {
 const S = {box: store.get('box', 'server1'), seq: 0, timers: [], models: null};
 const TOP = ['home', 'control', 'models', 'chat', 'more'];
 const TITLES = {home: 'NUC Control', control: 'Control', models: 'Models', chat: 'Chat', more: 'More', bench: 'Benchmarks', storage: 'Storage',
-	keys: 'Claude & Codex', calls: 'Calls', uptime: 'Uptime', settings: 'Settings'};
+	keys: 'Claude & Codex', calls: 'Calls', members: 'Members', uptime: 'Uptime', settings: 'Settings'};
 const every = (ms, fn) => S.timers.push(setInterval(fn, ms));
 
 async function go() {
@@ -257,6 +258,7 @@ async function home(el, alive) {
 			<button data-act="freeram"><span class="ic">${IC.ram}</span>Free RAM</button>
 			<button data-act="nav" data-to="control"><span class="ic">${IC.sliders}</span>Services</button>
 			<button data-act="nav" data-to="calls"><span class="ic">${IC.signal}</span>Calls</button>
+			<button data-act="nav" data-to="members"><span class="ic">${IC.users}</span>Members</button>
 		</div>
 		${o.jobs.length ? `<div class="sec"><h2>Working on</h2></div>${o.jobs.map(jobHtml).join('')}` : ''}
 		${c ? `<div class="sec"><h2>Calls bot</h2><a class="act" href="#calls">Open</a></div>
@@ -632,7 +634,7 @@ async function runChat(text, el) {
 
 async function more(el) {
 	const items = [['bench', IC.gauge, 'Benchmarks', 'One-tap speed tests'], ['storage', IC.disk, 'Storage', 'Disks, cleanup, allocate'], ['keys', IC.key, 'Claude & Codex', 'API keys on each box'],
-		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
+		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['members', IC.users, 'Members', 'Paid bot access, price'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
 	el.innerHTML = `<div class="more-grid">${items.map(([h, ic, t, s]) => `<a href="#${h}"><span class="ic">${ic}</span><div><div class="t">${t}</div><div class="s">${s}</div></div></a>`).join('')}</div>`;
 }
 
@@ -798,6 +800,77 @@ ACT.call = (d) => {
 };
 ACT.copy = async (d) => { try { await navigator.clipboard.writeText(d.v); toast('Copied'); } catch { toast('Copy blocked by the browser', true); } };
 
+// ---------------------------------------------------------------- MEMBERS (paid bot access, through the calls bot)
+
+const HOW = {paid: ['ok', 'paid'], hand: ['brand', 'given by hand'], role: ['', 'role, no payment record']};
+const short = (w) => (w ? `${w.slice(0, 4)}…${w.slice(-4)}` : '');
+async function members(el, alive) {
+	const draw = async (fresh) => {
+		const r = await api('/members' + (fresh ? '?fresh=1' : ''));
+		if (!alive()) return;
+		S.roster = r;
+		const c = r.counts, g = r.guild;
+		el.innerHTML = `<div class="card"><div class="row between"><b>${esc(g.name || 'Discord server')}</b><button class="btn xs ghost" data-act="m-refresh">${IC.refresh} Refresh</button></div>
+			<div class="grid3" style="margin-top:14px"><div><div class="big-n">${c.withAccess}</div><div class="xs">with bot access</div></div>
+			<div><div class="big-n">${g.members ?? '–'}</div><div class="xs">in the server</div></div><div><div class="big-n">${g.online ?? '–'}</div><div class="xs">online now</div></div></div>
+			<div class="chips"><span class="chip">Paid <b>${c.paid}</b></span><span class="chip">By hand <b>${c.byHand}</b></span>${c.roleOnly ? `<span class="chip">Role only <b>${c.roleOnly}</b></span>` : ''}<span class="chip">Paying now <b>${c.waiting}</b></span><span class="chip">Collected <b>${+c.collectedSol.toFixed(4)} SOL</b></span></div>
+			<div class="xs" style="margin-top:10px">Updated ${fmt.ago(r.at)}${r.source === 'search' && g.seen < g.members ? ' · found by username search (turn on Server Members Intent in the Discord developer portal for an exact list)' : ''}</div></div>
+
+			<div class="sec"><h2>Price</h2></div>
+			<div class="card"><div class="big-n">${r.price.priceSol} SOL</div><div class="xs">${r.price.regularSol > r.price.priceSol ? `launch price · normally ${r.price.regularSol} SOL` : 'one time'}</div>
+			<div class="row" style="margin-top:12px;gap:8px"><input class="in" id="m-price" inputmode="decimal" value="${r.price.priceSol}" style="flex:1"><button class="btn pri" data-act="m-price">Set price</button></div>
+			<div class="xs" style="margin-top:8px">Changes what new buyers pay and updates the #gain-bot-access panel at once. Paid to ${esc(short(r.price.payWallet))}.</div></div>
+
+			<div class="sec"><h2>Members with access · ${c.withAccess}</h2></div>
+			<div class="card flat list">${r.members.map((m) => `<div class="row" data-act="m-open" data-id="${esc(m.id)}" style="cursor:pointer">
+				<img class="callimg" src="${esc(m.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+				<div class="grow"><div class="t ellipsis">${esc(m.name)}</div><div class="xs ellipsis">@${esc(m.username)}${m.paidAt ? ' · paid ' + fmt.ago(m.paidAt) : m.grantedAt ? ' · ' + fmt.ago(m.grantedAt) : ''}</div></div>
+				<span class="tag ${HOW[m.how][0]}">${m.paidSol ? +m.paidSol.toFixed(4) + ' SOL' : esc(HOW[m.how][1])}</span></div>`).join('') || '<div class="dim">Nobody has the access role yet.</div>'}</div>
+
+			<div class="sec"><h2>Give access</h2></div>
+			<div class="card"><div class="row" style="gap:8px"><input class="in" id="m-user" placeholder="Discord username or user id" autocapitalize="off" autocomplete="off" style="flex:1"><button class="btn pri" data-act="m-grant">${IC.plus} Give</button></div>
+			<div class="xs" style="margin-top:8px">For giveaway winners, comps and mods. No payment needed.</div></div>
+
+			${r.pending.length ? `<div class="sec"><h2>Started paying · ${r.pending.length}</h2></div>
+			<div class="card flat list">${r.pending.map((p) => `<div class="row"><div class="grow"><div class="t ellipsis">@${esc(p.username || p.id)}</div>
+				<div class="xs ellipsis">${p.status === 'started' ? 'no wallet yet' : 'wallet ' + esc(short(p.wallet))} · ${fmt.ago(p.startedAt)}${p.creditSol ? ` · ${p.creditSol} SOL so far` : ''}</div></div><span class="tag warn">${p.status === 'started' ? 'started' : 'waiting'}</span></div>`).join('')}</div>` : ''}`;
+		$$('img.callimg', el).forEach((i) => i.addEventListener('error', () => { i.style.visibility = 'hidden'; }));
+	};
+	S.drawMembers = draw;
+	await draw();
+	every(60000, () => draw().catch(() => {}));
+}
+ACT['m-refresh'] = (d, b) => busy(b, () => S.drawMembers(true));
+ACT['m-price'] = async (d, b) => {
+	const v = $('#m-price').value.trim();
+	if (!/^\d{1,2}(\.\d{1,4})?$/.test(v) || !(+v > 0)) return toast('Type a price like 0.5', true);
+	if (!(await confirmSheet({title: `Set bot access to ${v} SOL?`, text: 'New buyers pay this from now on, and the #gain-bot-access panel in Discord updates right away.', ok: 'Set price'}))) return;
+	busy(b, async () => { const r = await api('/members/price', {sol: v}); toast(r.panel ? `Price ${r.priceSol} SOL · panel updated` : `Price ${r.priceSol} SOL · panel not found`, !r.panel); await S.drawMembers(); });
+};
+ACT['m-grant'] = async (d, b) => {
+	const u = $('#m-user').value.trim();
+	if (!u) return toast('Type a username first', true);
+	if (!(await confirmSheet({title: `Give bot access to ${u}?`, text: 'They get the Nucaloric Bot role and see the calls channel. No payment needed.', ok: 'Give access'}))) return;
+	busy(b, async () => { const r = await api('/members/access', {user: u, on: true}); toast(`Gave access to @${r.username}`); await S.drawMembers(true); });
+};
+ACT['m-open'] = (d) => {
+	const m = S.roster?.members.find((x) => x.id === d.id); if (!m) return;
+	const el = openSheet(`<div class="row" style="margin-bottom:10px"><img class="callimg" src="${esc(m.avatar)}" alt=""><div><h3>${esc(m.name)}</h3><div class="s">@${esc(m.username)}</div></div></div>
+		<div class="kv"><span>Access</span><span>${esc(HOW[m.how][1])}</span>
+		${m.paidSol ? `<span>Paid</span><span>${+m.paidSol.toFixed(4)} SOL · ${fmt.date(m.paidAt)}</span>` : ''}
+		${m.grantedAt && !m.paidAt ? `<span>Given</span><span>${fmt.date(m.grantedAt)}</span>` : ''}
+		${m.joinedAt ? `<span>Joined server</span><span>${fmt.date(m.joinedAt)}</span>` : ''}
+		<span>User id</span><span class="mono">${esc(m.id)}</span></div>
+		${m.wallet ? `<div class="mono xs" style="word-break:break-all;margin:10px 0">${esc(m.wallet)}</div>
+		<div class="grid2"><button class="btn sm" data-act="copy" data-v="${esc(m.wallet)}">Copy wallet</button><a class="btn sm" target="_blank" rel="noopener" href="https://solscan.io/account/${encodeURIComponent(m.wallet)}">Solscan</a></div>` : ''}
+		<button class="btn danger block" id="m-revoke" style="margin-top:14px">Remove access</button>`);
+	$('#m-revoke', el).onclick = async () => {
+		closeSheet();
+		if (!(await confirmSheet({title: `Remove access for @${m.username}?`, text: 'They lose the Nucaloric Bot role and the calls channel. Their payment is not refunded.', ok: 'Remove', danger: true}))) return;
+		busy(null, async () => { await api('/members/access', {user: m.id, on: false}); toast(`Removed @${m.username}`); await S.drawMembers(true); });
+	};
+};
+
 // ---------------------------------------------------------------- UPTIME
 
 async function uptime(el, alive) {
@@ -828,7 +901,7 @@ async function settings(el) {
 ACT.pw = (d, b) => busy(b, async () => { await api('/password', {current: $('#pw-c').value, next: $('#pw-n').value}); $('#pw-c').value = $('#pw-n').value = ''; toast('Password changed'); });
 ACT.logout = async () => { await api('/logout', {}).catch(() => {}); showLogin(); };
 
-const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, uptime, settings};
+const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, members, uptime, settings};
 
 // ---------------------------------------------------------------- boot
 
