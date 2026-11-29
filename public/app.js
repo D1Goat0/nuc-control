@@ -158,7 +158,7 @@ function stripHtml(strip) {
 const S = {box: store.get('box', 'server1'), seq: 0, timers: [], models: null};
 const TOP = ['home', 'control', 'models', 'chat', 'more'];
 const TITLES = {home: 'NUC Control', control: 'Control', models: 'Models', chat: 'Chat', more: 'More', bench: 'Benchmarks', storage: 'Storage',
-	keys: 'Claude & Codex', calls: 'Calls', members: 'Members', uptime: 'Uptime', settings: 'Settings'};
+	keys: 'Claude & Codex', calls: 'Calls', members: 'Members', announce: 'Announce', uptime: 'Uptime', settings: 'Settings'};
 const every = (ms, fn) => S.timers.push(setInterval(fn, ms));
 
 async function go() {
@@ -259,6 +259,7 @@ async function home(el, alive) {
 			<button data-act="nav" data-to="control"><span class="ic">${IC.sliders}</span>Services</button>
 			<button data-act="nav" data-to="calls"><span class="ic">${IC.signal}</span>Calls</button>
 			<button data-act="nav" data-to="members"><span class="ic">${IC.users}</span>Members</button>
+			<button data-act="nav" data-to="announce"><span class="ic">${IC.send}</span>Announce</button>
 		</div>
 		${o.jobs.length ? `<div class="sec"><h2>Working on</h2></div>${o.jobs.map(jobHtml).join('')}` : ''}
 		${c ? `<div class="sec"><h2>Calls bot</h2><a class="act" href="#calls">Open</a></div>
@@ -634,7 +635,7 @@ async function runChat(text, el) {
 
 async function more(el) {
 	const items = [['bench', IC.gauge, 'Benchmarks', 'One-tap speed tests'], ['storage', IC.disk, 'Storage', 'Disks, cleanup, allocate'], ['keys', IC.key, 'Claude & Codex', 'API keys on each box'],
-		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['members', IC.users, 'Members', 'Paid bot access, price'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
+		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['members', IC.users, 'Members', 'Paid bot access, price'], ['announce', IC.send, 'Announce', 'Coin alert to #announcements'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
 	el.innerHTML = `<div class="more-grid">${items.map(([h, ic, t, s]) => `<a href="#${h}"><span class="ic">${ic}</span><div><div class="t">${t}</div><div class="s">${s}</div></div></a>`).join('')}</div>`;
 }
 
@@ -871,6 +872,51 @@ ACT['m-open'] = (d) => {
 	};
 };
 
+// ---------------------------------------------------------------- ANNOUNCE (coin alert in #✞-announcments, through the calls bot)
+
+const usd = (n) => n >= 1e6 ? '$' + (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(1) + 'K' : '$' + Math.round(n || 0);
+async function announce(el) {
+	const d = S.ann || {};
+	el.innerHTML = `<div class="card"><div class="xs" style="margin-bottom:8px">Paste a coin and say why it matters. The bot pulls the live numbers and safety checks, the AI writes it up, you fix anything, then it posts in #✞-announcments.</div>
+		<input class="in" id="a-ca" placeholder="Contract address" autocapitalize="off" autocomplete="off" spellcheck="false" value="${esc(d.ca || '')}">
+		<textarea class="in" id="a-note" rows="4" placeholder="Your note: the news, the narrative, why people should watch it" style="margin-top:8px">${esc(d.note || '')}</textarea>
+		<button class="btn pri block" data-act="a-draft" style="margin-top:10px">${IC.bolt} Write it up</button></div>
+		<div id="a-out"></div>`;
+	if (d.draft) drawDraft();
+}
+function drawDraft() {
+	const d = S.ann, f = d.draft.facts, out = $('#a-out'); if (!out) return;
+	out.innerHTML = `<div class="sec"><h2>Preview · edit before sending</h2></div>
+		<div class="card"><div class="row" style="margin-bottom:10px">${f.image ? `<img class="callimg" src="${esc(f.image)}" alt="">` : ''}<div><b>$${esc(f.symbol)}</b> <span class="xs">${esc(f.name)}</span>
+			<div class="xs">${usd(f.mcap)} mcap · ${usd(f.liq)} liq · 24h ${f.ch24 ?? '–'}% · ${f.ageH != null ? f.ageH.toFixed(1) + ' h old' : ''}</div></div></div>
+		<div class="chips">${f.rug ? `<span class="chip">RugCheck risk <b>${f.rug.score ?? '?'}</b></span><span class="chip">LP locked <b>${f.rug.lpLocked != null ? Math.round(f.rug.lpLocked) + '%' : '?'}</b></span>${f.rug.risks.map((r) => `<span class="chip">⚠️ ${esc(r)}</span>`).join('')}` : '<span class="chip">RugCheck unavailable</span>'}
+			${f.ours ? `<span class="chip">Bot called it at <b>${usd(f.ours.mcapAt)}</b></span>` : ''}</div>
+		<div class="xs" style="margin:12px 0 4px">Headline</div><input class="in" id="a-title" value="${esc(d.title)}" maxlength="90">
+		<div class="xs" style="margin:10px 0 4px">Text</div><textarea class="in" id="a-body" rows="7" maxlength="900">${esc(d.body)}</textarea>
+		<label class="row" style="gap:8px;margin-top:10px"><input type="checkbox" id="a-every" ${d.everyone !== false ? 'checked' : ''}> <span>Ping @everyone</span></label>
+		<div class="xs" style="margin-top:8px">${d.draft.model ? 'Written by ' + esc(d.draft.model) : 'AI was busy, this is your note as written'}. The card adds mcap, liquidity, volume, moves, safety, the CA and Axiom/chart/X links, refreshed when it posts.</div>
+		<div class="grid2" style="margin-top:12px"><button class="btn" data-act="a-draft">${IC.refresh} Rewrite</button><button class="btn pri" data-act="a-send">${IC.send} Send</button></div></div>`;
+	$$('#a-title, #a-body', out).forEach((x) => x.addEventListener('input', () => { d.title = $('#a-title').value; d.body = $('#a-body').value; }));
+	$('#a-every', out).addEventListener('change', (e) => { d.everyone = e.target.checked; });
+}
+ACT['a-draft'] = (x, b) => {
+	const ca = $('#a-ca').value.trim(), note = $('#a-note').value.trim();
+	if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(ca)) return toast('Paste a Solana contract address', true);
+	if (!note) return toast('Add a note so the AI knows the angle', true);
+	busy(b, async () => {
+		const r = await api('/announce/draft', {ca, note});
+		S.ann = {ca, note, draft: r, title: r.title, body: r.body, everyone: S.ann?.everyone};
+		drawDraft();
+	});
+};
+ACT['a-send'] = async (x, b) => {
+	const d = S.ann; if (!d?.draft) return;
+	d.title = $('#a-title').value.trim(); d.body = $('#a-body').value.trim();
+	if (!d.title || !d.body) return toast('Headline and text are needed', true);
+	if (!(await confirmSheet({title: `Post $${d.draft.facts.symbol} in #✞-announcments?`, text: d.everyone !== false ? 'Everyone in the server gets pinged.' : 'Posted without a ping.', ok: 'Post it'}))) return;
+	busy(b, async () => { const r = await api('/announce/send', {ca: d.ca, title: d.title, body: d.body, everyone: d.everyone !== false}); toast(`Posted $${r.symbol} in #${r.channel}`); S.ann = null; go(); });
+};
+
 // ---------------------------------------------------------------- UPTIME
 
 async function uptime(el, alive) {
@@ -901,7 +947,7 @@ async function settings(el) {
 ACT.pw = (d, b) => busy(b, async () => { await api('/password', {current: $('#pw-c').value, next: $('#pw-n').value}); $('#pw-c').value = $('#pw-n').value = ''; toast('Password changed'); });
 ACT.logout = async () => { await api('/logout', {}).catch(() => {}); showLogin(); };
 
-const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, members, uptime, settings};
+const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, members, announce, uptime, settings};
 
 // ---------------------------------------------------------------- boot
 

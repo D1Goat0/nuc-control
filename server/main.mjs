@@ -460,6 +460,11 @@ async function callsAdmin(p, b) {
 route('GET', '/api/members', ({q}) => callsAdmin(q.get('fresh') ? 'members?fresh=1' : 'members'));
 route('POST', '/api/members/price', ({b}) => callsAdmin('price', {sol: +arg(b.sol, /^\d{1,2}(\.\d{1,4})?$/, 'price')}));
 route('POST', '/api/members/access', ({b}) => callsAdmin(b.on ? 'grant' : 'revoke', {user: arg(String(b.user ?? '').trim(), /^@?[\w.]{2,40}$/, 'username or user id')}));
+// coin announcements: the bot drafts (live facts + AI write-up, nothing posted), the person edits, then the bot posts it
+const CA = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+route('POST', '/api/announce/draft', ({b}) => callsAdmin('announce/draft', {ca: arg(String(b.ca ?? '').trim(), CA, 'contract address'), note: String(b.note ?? '').slice(0, 1200)}));
+route('POST', '/api/announce/send', ({b}) => callsAdmin('announce/send', {ca: arg(String(b.ca ?? '').trim(), CA, 'contract address'),
+	title: String(b.title ?? '').slice(0, 90), body: String(b.body ?? '').slice(0, 900), everyone: b.everyone !== false}));
 
 // --- uptime
 route('GET', '/api/uptime', () => ({checks: uptimeSummary(48), events: events.slice(-60).reverse()}));
