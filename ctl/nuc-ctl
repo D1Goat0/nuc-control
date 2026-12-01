@@ -622,6 +622,21 @@ def cmd_bench(a):
     raise Fail('bench takes cpu or disk')
 
 
+def term(a):
+    """Root shell for the panel's web terminal: tmux session panel-<name> (re-attaches after a dropped phone), plain bash without tmux.
+    Needs a tty: server1 gets one from the panel's termbridge, the Distiller from `ssh -tt`. Replaces this process; no JSON."""
+    if not os.isatty(0): raise Fail('term needs a terminal')
+    name = a[0] if a else 'main'
+    if not re.match(r'^[a-z0-9]{1,16}$', name): raise Fail('bad session name')
+    env = {'HOME': '/root', 'USER': 'root', 'LOGNAME': 'root', 'SHELL': '/bin/bash', 'TERM': 'xterm-256color', 'COLORTERM': 'truecolor',
+           'LANG': 'C.UTF-8', 'PATH': '/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}
+    os.chdir('/root')
+    tmux = shutil.which('tmux')
+    if tmux:
+        os.execve(tmux, [tmux, 'new-session', '-A', '-s', f'panel-{name}', ';', 'set', '-g', 'mouse', 'on', ';', 'set', '-g', 'history-limit', '20000'], env)
+    os.execve('/bin/bash', ['bash', '-l'], env)
+
+
 CMDS = {'stats': cmd_stats, 'info': cmd_info, 'services': cmd_services, 'svc': cmd_svc, 'logs': cmd_logs, 'reboot': cmd_reboot,
         'cpu': cmd_cpu, 'fan': cmd_fan, 'mem': cmd_mem, 'ollama-env': cmd_ollama_env, 'storage': cmd_storage,
         'clean': cmd_clean, 'lv-grow': cmd_lv_grow, 'keys': cmd_keys, 'bench': cmd_bench}
@@ -632,6 +647,9 @@ def main():
     if args[:1] == ['--ssh']:  # authorized_keys: command="sudo -n /usr/local/sbin/nuc-ctl --ssh \"$SSH_ORIGINAL_COMMAND\""
         args = shlex.split(args[1] if len(args) > 1 else os.environ.get('SSH_ORIGINAL_COMMAND', ''))
         if args[:1] == ['nuc-ctl']: args = args[1:]
+    if args[:1] == ['term']:
+        try: term(args[1:])
+        except Fail as e: print(f'nuc-ctl: {e}'); sys.exit(1)
     if not args or args[0] not in CMDS:
         print(json.dumps({'error': 'usage: nuc-ctl ' + '|'.join(CMDS)})); sys.exit(2)
     for x in args:

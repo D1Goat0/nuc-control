@@ -500,6 +500,75 @@ route('POST', '/api/keys/clear', async ({b}) => {
 });
 route('POST', '/api/keys/claude-mode', ({b}) => ctl(box({id: b.box}), ['keys', 'claude-mode', 'anthropic', arg(b.mode, /^(api|local|login)$/, 'mode')]));
 
+// ---------------------------------------------------------------- root terminal (websocket → termbridge pty → nuc-ctl term)
+// A root shell on a public page, so it takes the password again: unlock lasts TERM_MIN minutes for this sign-in, every open is logged.
+
+const TERM_MIN = 60;
+const BRIDGE = path.join(import.meta.dirname, 'termbridge.py');
+const termOpen = (s) => s?.termUntil > Date.now();
+route('GET', '/api/term', ({req}) => ({unlocked: termOpen(session(req)), until: session(req).termUntil || null, minutes: TERM_MIN}));
+route('POST', '/api/term/unlock', ({req, b}) => {
+	const ip = clientIp(req);
+	if (!loginAllowed(ip)) throw fail(429, 'Too many tries. Wait 10 minutes.');
+	if (!checkPassword(b.password)) { noteMiss(ip); console.log(`terminal unlock failed from ${ip}`); throw fail(401, 'Wrong password'); }
+	const s = session(req);
+	s.termUntil = Date.now() + TERM_MIN * 60_000; saveSessions();
+	console.log(`terminal unlocked from ${ip}`);
+	return {ok: true, until: s.termUntil};
+});
+route('POST', '/api/term/lock', ({req}) => { const s = session(req); delete s.termUntil; saveSessions(); return {ok: true}; });
+
+function wsFrame(op, data) {
+	const n = data.length, head = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.from([0x80 | op, 126, n >> 8, n & 255]) : Buffer.alloc(10);
+	if (n >= 65536) { head[0] = 0x80 | op; head[1] = 127; head.writeBigUInt64BE(BigInt(n), 2); }
+	return Buffer.concat([head, data]);
+}
+
+function termSocket(req, sock, boxId, name) {
+	const key = req.headers['sec-websocket-key'];
+	sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+		`Sec-WebSocket-Accept: ${crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC11B85').digest('base64')}\r\n\r\n`);
+	const b = BOXES[boxId];
+	const cmd = b.local ? ['sudo', '-n', '/usr/local/sbin/nuc-ctl', 'term', name]
+		: ['ssh', '-tt', ...SSH_OPTS, `distiller@${b.goodHost || b.hosts[0]}`, 'nuc-ctl', 'term', name];
+	const p = spawn('python3', ['-I', BRIDGE, ...cmd], {stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: {PATH: process.env.PATH, TERM: 'xterm-256color', LANG: 'C.UTF-8'}});
+	let closed = false;
+	const close = () => { if (closed) return; closed = true; clearInterval(ping); try { sock.end(wsFrame(8, Buffer.alloc(0))); } catch {} p.kill('SIGTERM'); };
+	const ping = setInterval(() => sock.write(wsFrame(9, Buffer.alloc(0))), 25_000); // keeps Funnel from dropping an idle shell
+	p.stdout.on('data', (d) => { if (!closed) sock.write(wsFrame(2, d)); });
+	p.stderr.on('data', (d) => { if (!closed) sock.write(wsFrame(2, d)); });
+	p.on('close', close);
+	p.on('error', close);
+	let buf = Buffer.alloc(0), parts = [], kind = 2;
+	sock.on('data', (chunk) => {
+		buf = Buffer.concat([buf, chunk]);
+		for (;;) {
+			if (buf.length < 2) return;
+			const fin = buf[0] & 0x80, op = buf[0] & 15, masked = buf[1] & 0x80;
+			let len = buf[1] & 127, off = 2;
+			if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+			else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+			if (!masked || len > 1 << 20) return close(); // browsers always mask; nothing we expect is this big
+			if (buf.length < off + 4 + len) return;
+			const mask = buf.subarray(off, off + 4), data = Buffer.from(buf.subarray(off + 4, off + 4 + len));
+			for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+			buf = buf.subarray(off + 4 + len);
+			if (op === 8) return close();
+			if (op === 9) { sock.write(wsFrame(10, data)); continue; }
+			if (op === 10) continue;
+			if (op) kind = op; // 0 = continuation of the last text/binary message
+			parts.push(data);
+			if (!fin) continue;
+			const msg = Buffer.concat(parts); parts = [];
+			if (kind === 1) { // text = control {"cols":..,"rows":..}; binary = keystrokes (Ctrl-A is \x01, so no in-band prefix)
+				try { const c = JSON.parse(msg); p.stdio[3].write(`${c.cols | 0} ${c.rows | 0}\n`); } catch {}
+			} else p.stdin.write(msg);
+		}
+	});
+	sock.on('close', close);
+	sock.on('error', close);
+}
+
 // ---------------------------------------------------------------- server
 
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
@@ -540,6 +609,21 @@ const server = http.createServer(async (req, res) => {
 		if (!res.headersSent) send(res, e.status || 500, {error: e.status ? e.message : (e.name === 'TimeoutError' ? 'timed out' : e.message || 'server error')});
 		else res.end();
 	}
+});
+
+server.on('upgrade', (req, sock) => {
+	const url = new URL(req.url, 'http://x'), m = url.pathname.match(/^\/api\/term\/(\w+)$/), s = session(req);
+	const host = req.headers['x-forwarded-host'] || req.headers.host;
+	let origin = ''; try { origin = new URL(req.headers.origin).host; } catch {}
+	const no = (code, why) => { console.log(`terminal refused (${why}) from ${clientIp(req)}`); sock.end(`HTTP/1.1 ${code}\r\nConnection: close\r\n\r\n`); };
+	if (!m || !BOXES[m[1]] || req.headers.upgrade?.toLowerCase() !== 'websocket' || !req.headers['sec-websocket-key']) return no('400 Bad Request', 'bad request');
+	if (!s) return no('401 Unauthorized', 'not signed in');
+	if (origin !== host) return no('403 Forbidden', `origin ${origin}`); // cross-site websocket hijack guard
+	if (!termOpen(s)) return no('403 Forbidden', 'locked');
+	const name = /^[a-z0-9]{1,16}$/.test(url.searchParams.get('s') || '') ? url.searchParams.get('s') : 'main';
+	console.log(`terminal opened: ${m[1]} root (session ${name}) from ${clientIp(req)}`);
+	lastClient = Date.now();
+	termSocket(req, sock, m[1], name);
 });
 
 if (process.argv[2] === '--set-password') {

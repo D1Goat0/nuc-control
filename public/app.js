@@ -57,6 +57,7 @@ const IC = {
 	play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>',
 	logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
 	send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+	term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3M12 15h6"/></svg>',
 	plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
 	down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 11l6 6 6-6M5 20h14"/></svg>',
 	users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 4.1a4 4 0 0 1 0 7.8M22 21v-1a6 6 0 0 0-4-5.7"/></svg>',
@@ -158,13 +159,14 @@ function stripHtml(strip) {
 const S = {box: store.get('box', 'server1'), seq: 0, timers: [], models: null};
 const TOP = ['home', 'control', 'models', 'chat', 'more'];
 const TITLES = {home: 'NUC Control', control: 'Control', models: 'Models', chat: 'Chat', more: 'More', bench: 'Benchmarks', storage: 'Storage',
-	keys: 'Claude & Codex', calls: 'Calls', members: 'Members', announce: 'Announce', uptime: 'Uptime', settings: 'Settings'};
+	keys: 'Claude & Codex', calls: 'Calls', members: 'Members', announce: 'Announce', term: 'Terminal', uptime: 'Uptime', settings: 'Settings'};
 const every = (ms, fn) => S.timers.push(setInterval(fn, ms));
 
 async function go() {
 	const name = (location.hash.slice(1) || 'home').split('/')[0];
 	const view = VIEWS[name] ? name : 'home';
 	S.timers.forEach(clearInterval); S.timers = [];
+	S.term?.close();
 	if (S.chatAbort && view !== 'chat') { S.chatAbort.abort(); S.chatAbort = null; }
 	const seq = ++S.seq;
 	$$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (TOP.includes(view) ? view : 'more')));
@@ -260,6 +262,7 @@ async function home(el, alive) {
 			<button data-act="nav" data-to="calls"><span class="ic">${IC.signal}</span>Calls</button>
 			<button data-act="nav" data-to="members"><span class="ic">${IC.users}</span>Members</button>
 			<button data-act="nav" data-to="announce"><span class="ic">${IC.send}</span>Announce</button>
+			<button data-act="nav" data-to="term"><span class="ic">${IC.term}</span>Terminal</button>
 		</div>
 		${o.jobs.length ? `<div class="sec"><h2>Working on</h2></div>${o.jobs.map(jobHtml).join('')}` : ''}
 		${c ? `<div class="sec"><h2>Calls bot</h2><a class="act" href="#calls">Open</a></div>
@@ -635,7 +638,7 @@ async function runChat(text, el) {
 
 async function more(el) {
 	const items = [['bench', IC.gauge, 'Benchmarks', 'One-tap speed tests'], ['storage', IC.disk, 'Storage', 'Disks, cleanup, allocate'], ['keys', IC.key, 'Claude & Codex', 'API keys on each box'],
-		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['members', IC.users, 'Members', 'Paid bot access, price'], ['announce', IC.send, 'Announce', 'Coin alert to #announcements'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
+		['calls', IC.signal, 'Calls', 'Live callouts from the bot'], ['members', IC.users, 'Members', 'Paid bot access, price'], ['announce', IC.send, 'Announce', 'Coin alert to #announcements'], ['term', IC.term, 'Terminal', 'Root shell on either box'], ['uptime', IC.pulse, 'Uptime', '24 h / 7 d history'], ['settings', IC.gear, 'Settings', 'Password, sign out']];
 	el.innerHTML = `<div class="more-grid">${items.map(([h, ic, t, s]) => `<a href="#${h}"><span class="ic">${ic}</span><div><div class="t">${t}</div><div class="s">${s}</div></div></a>`).join('')}</div>`;
 }
 
@@ -917,6 +920,99 @@ ACT['a-send'] = async (x, b) => {
 	busy(b, async () => { const r = await api('/announce/send', {ca: d.ca, title: d.title, body: d.body, everyone: d.everyone !== false}); toast(`Posted $${r.symbol} in #${r.channel}`); S.ann = null; go(); });
 };
 
+// ---------------------------------------------------------------- TERMINAL (root shell in tmux on either box, xterm.js over a websocket)
+
+let xtermReady;
+const loadXterm = () => xtermReady ||= new Promise((ok, no) => {
+	const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'vendor/xterm.css'; document.head.append(css);
+	const js = (src) => new Promise((r, x) => { const s = document.createElement('script'); s.src = src; s.onload = r; s.onerror = () => x(new Error('could not load ' + src)); document.head.append(s); });
+	js('vendor/xterm.js').then(() => js('vendor/addon-fit.js')).then(ok, (e) => { xtermReady = null; no(e); });
+});
+const TKEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['^C', '\x03'], ['←', '\x1b[D'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['→', '\x1b[C'],
+	['|', '|'], ['~', '~'], ['/', '/'], ['-', '-'], ['Paste', 'paste']];
+
+async function term(el, alive) {
+	const st = await api('/term');
+	if (!alive()) return;
+	if (!st.unlocked) {
+		el.innerHTML = `<div class="card"><div class="t">Root terminal</div>
+			<div class="xs" style="margin:6px 0 12px">A full root shell on server1 or the Distiller. Enter the panel password again to open it; it stays open ${st.minutes} minutes on this device.</div>
+			<form id="t-unlock"><input type="text" name="username" value="founder" autocomplete="username" class="hidden">
+			<label class="field"><span>Password</span><input class="in" type="password" name="password" autocomplete="current-password" required></label>
+			<button class="btn pri block" type="submit">${IC.key} Unlock terminal</button></form></div>`;
+		$('#t-unlock').addEventListener('submit', (e) => { e.preventDefault(); busy($('button', e.target), async () => { await api('/term/unlock', {password: e.target.password.value}); go(); }); });
+		return;
+	}
+	await loadXterm();
+	if (!alive()) return;
+	const box = store.get('termBox', 'server1');
+	$('#head-pill').innerHTML = `<button class="btn xs" data-act="t-lock">Lock</button>`;
+	el.innerHTML = `<div class="seg" id="t-box">${BOXES.map(([id, l]) => `<button data-act="t-box" data-v="${id}" class="${id === box ? 'on' : ''}">${l}</button>`).join('')}</div>
+		<div id="term-wrap"><div id="term"></div><div id="t-gone" class="hidden"><div class="dim" id="t-why">Disconnected</div><button class="btn pri" data-act="t-again">${IC.refresh} Reconnect</button></div></div>
+		<div class="keybar" id="t-keys">${TKEYS.map(([l, k]) => `<button data-k="${esc(k)}">${l}</button>`).join('')}</div>`;
+	const t = new Terminal({fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace', fontSize: innerWidth < 600 ? 12 : 14,
+		cursorBlink: true, scrollback: 5000, allowProposedApi: true,
+		theme: {background: '#0b0b10', foreground: '#ececf3', cursor: '#b3a9ff', selectionBackground: 'rgba(139,124,255,.35)', black: '#16161f', brightBlack: '#66667e',
+			red: '#ff6b81', green: '#3ddc97', yellow: '#ffc857', blue: '#8b7cff', magenta: '#d38cff', cyan: '#5ad1e6', white: '#ececf3'}});
+	const fit = new FitAddon.FitAddon(); t.loadAddon(fit);
+	t.open($('#term')); fit.fit();
+	let ws, ctrl = false;
+	const enc = new TextEncoder();
+	const sendKeys = (s) => { if (ws?.readyState === 1) ws.send(enc.encode(s)); };
+	const sendSize = () => { if (ws?.readyState === 1) ws.send(JSON.stringify({cols: t.cols, rows: t.rows})); };
+	const connect = () => {
+		$('#t-gone').classList.add('hidden');
+		t.reset();
+		ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/term/${box}?s=main`);
+		ws.binaryType = 'arraybuffer';
+		ws.onopen = () => { sendSize(); t.focus(); };
+		ws.onmessage = (e) => t.write(new Uint8Array(e.data));
+		ws.onclose = async () => {
+			if (S.term?.t !== t) return;
+			const s = await api('/term').catch(() => null);
+			$('#t-why').textContent = s && !s.unlocked ? 'Terminal locked again (time ran out)' : `Disconnected from ${boxLabel(box)}. tmux keeps your session; reconnect to pick it up.`;
+			$('#t-gone').classList.remove('hidden');
+		};
+	};
+	t.onData((d) => {
+		if (ctrl && d.length === 1 && /[a-z@\[\\\]^_ ]/i.test(d)) { d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31); ctrl = false; $('#t-keys [data-k=ctrl]').classList.remove('on'); }
+		sendKeys(d);
+	});
+	t.onResize(sendSize);
+	const ro = new ResizeObserver(() => { try { fit.fit(); } catch {} });
+	ro.observe($('#term-wrap'));
+	// phone keys: pointerdown + preventDefault keeps focus (and the keyboard) on the terminal
+	$('#t-keys').addEventListener('pointerdown', async (e) => {
+		const b = e.target.closest('button'); if (!b) return;
+		e.preventDefault();
+		const k = b.dataset.k;
+		if (k === 'ctrl') { ctrl = !ctrl; b.classList.toggle('on', ctrl); }
+		else if (k === 'paste') { try { sendKeys(await navigator.clipboard.readText()); } catch { toast('Allow clipboard access, or long-press in the terminal to paste', true); } }
+		else sendKeys(k);
+		t.focus();
+	});
+	// touch scrolling: tmux has mouse mode on, so send it wheel events; plain shells scroll xterm's own buffer
+	let ty = null;
+	const tel = $('#term');
+	tel.addEventListener('touchstart', (e) => { ty = e.touches[0].clientY; }, {passive: true});
+	tel.addEventListener('touchmove', (e) => {
+		if (ty == null) return;
+		const step = 18, dy = e.touches[0].clientY - ty;
+		if (Math.abs(dy) < step) return;
+		e.preventDefault();
+		const n = Math.trunc(dy / step); ty += n * step;
+		for (let i = 0; i < Math.abs(n); i++) {
+			if (t.modes.mouseTrackingMode !== 'none') sendKeys(`\x1b[<${n > 0 ? 64 : 65};1;1M`);
+			else t.scrollLines(n > 0 ? -1 : 1);
+		}
+	}, {passive: false});
+	S.term = {t, close: () => { ro.disconnect(); if (ws) { ws.onclose = null; ws.close(); } t.dispose(); S.term = null; }};
+	ACT['t-again'] = connect;
+	connect();
+}
+ACT['t-box'] = (d) => { store.set('termBox', d.v); go(); };
+ACT['t-lock'] = () => busy(null, async () => { await api('/term/lock', {}); toast('Terminal locked'); go(); });
+
 // ---------------------------------------------------------------- UPTIME
 
 async function uptime(el, alive) {
@@ -947,7 +1043,7 @@ async function settings(el) {
 ACT.pw = (d, b) => busy(b, async () => { await api('/password', {current: $('#pw-c').value, next: $('#pw-n').value}); $('#pw-c').value = $('#pw-n').value = ''; toast('Password changed'); });
 ACT.logout = async () => { await api('/logout', {}).catch(() => {}); showLogin(); };
 
-const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, members, announce, uptime, settings};
+const VIEWS = {home, control, models, chat, more, bench, storage, keys, calls, members, announce, term, uptime, settings};
 
 // ---------------------------------------------------------------- boot
 
